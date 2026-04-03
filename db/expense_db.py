@@ -52,6 +52,25 @@ def insert_expense(date: str, category: str, amount: float, note: str = "") -> i
         conn.close()
 
 
+def get_expenses_by_date(date: str) -> list[dict]:
+    """取得指定日期的所有支出記錄，依 id 排序"""
+    conn = get_connection()
+    cursor = conn.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            "SELECT id, date, category, amount, note FROM expenses WHERE date = %s ORDER BY id ASC",
+            (date,),
+        )
+        rows = cursor.fetchall()
+        for row in rows:
+            row["date"] = row["date"].strftime("%Y-%m-%d")
+            row["amount"] = float(row["amount"])
+        return rows
+    finally:
+        cursor.close()
+        conn.close()
+
+
 def get_recent_expenses(limit: int = 5) -> list[dict]:
     """取得最近幾筆支出（供查詢功能使用）"""
     conn = get_connection()

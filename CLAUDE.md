@@ -3,7 +3,7 @@
 ## 專案用途
 
 Discord 機器人，支援以下功能：
-- **記帳**：用自然語言記錄個人支出，LLM 解析後確認寫入 MySQL
+- **記帳**：用自然語言記錄個人支出，LLM 解析後確認寫入 MySQL；支援查詢指定日期的記帳記錄
 - **提醒**：設定、查詢、刪除提醒事項，到點在 Discord 發送通知
 - **聊天**：打招呼或詢問功能時介紹自己，其他話題作為一般聊天助手
 
@@ -68,9 +68,10 @@ ExpenseService.handle()
   ├─ 呼叫 LLMService.chat(json_mode=True)
   └─ 解析 LLM 回傳的 JSON：
        intent = "record_expense" → 回傳 ServiceResult(reply, pending={service, data})
+       intent = "query_expense"  → 呼叫 _query_by_date()，直接回傳格式化清單
        intent = "unknown"        → 回傳 ServiceResult(reply)（無 pending）
 
-  ▼（若有 pending）
+  ▼（若有 pending，record_expense 才有）
 bot.py set_pending() → 等用戶說「確認」或「取消」
 
 用戶說「確認」
@@ -78,6 +79,15 @@ bot.py set_pending() → 等用戶說「確認」或「取消」
 ExpenseService.confirm(pending_data)
   ├─ 呼叫 insert_expense()
   └─ 回傳成功訊息
+```
+
+### 查詢記帳流程（直接回覆，無確認步驟）
+
+```
+ExpenseService._query_by_date(date)
+  ├─ 呼叫 get_expenses_by_date(date)
+  ├─ 無記錄 → 回傳「沒有記帳記錄」提示
+  └─ 有記錄 → 格式化逐筆清單 + 總金額，直接回覆
 ```
 
 ### 提醒流程（直接執行，無確認步驟）
@@ -168,11 +178,18 @@ ServiceResult(
 ### ExpenseService LLM 回傳格式
 
 ```json
-// 成功解析
+// 成功解析記帳
 {
   "intent": "record_expense",
   "data": { "date": "YYYY-MM-DD", "category": "品項", "amount": 120, "note": "" },
   "reply": "確認訊息文字"
+}
+
+// 查詢指定日期
+{
+  "intent": "query_expense",
+  "data": { "date": "YYYY-MM-DD" },
+  "reply": ""
 }
 
 // 無法解析
