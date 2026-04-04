@@ -8,6 +8,7 @@ Discord Bot 主入口
 """
 import logging
 import discord
+from discord import app_commands
 
 from config import (
     DISCORD_TOKEN,
@@ -22,8 +23,10 @@ from services.llm_service import LLMService
 from services.expense_service import ExpenseService
 from services.reminder_service import ReminderService
 from services.chat_service import ChatService
+import db.reminder_db as reminder_db
 
 # ── Logging 設定 ──────────────────────────────
+_MAX_LEN = 1900  # Discord 訊息上限 2000，保留一些緩衝
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -35,11 +38,30 @@ logger = logging.getLogger("bot")
 intents = discord.Intents.default()
 intents.message_content = True  # 需要在 Developer Portal 開啟 Message Content Intent
 client = discord.Client(intents=intents)
+tree = app_commands.CommandTree(client)
 
 # ── 全域實例 ───────────────────────────────────
 router = ServiceRouter()
 conversations = ConversationManager()
 reminder_manager = ReminderManager()
+
+
+def _split_message(text: str, limit: int = _MAX_LEN) -> list[str]:
+    """將過長的訊息依行切成多段，每段不超過 limit 字元。"""
+    if len(text) <= limit:
+        return [text]
+    chunks, current = [], []
+    current_len = 0
+    for line in text.split("\n"):
+        line_len = len(line) + 1  # +1 for newline
+        if current_len + line_len > limit and current:
+            chunks.append("\n".join(current))
+            current, current_len = [], 0
+        current.append(line)
+        current_len += line_len
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
 
 
 def setup_services() -> None:
@@ -52,11 +74,69 @@ def setup_services() -> None:
     router.register(ChatService(llm), default=True)
 
 
+# ── Slash Commands ─────────────────────────────
+
+@tree.command(name="expense", description="記帳 - 記錄、查詢、刪除或修改支出")
+@app_commands.describe(text="用自然語言描述，例：午餐 120 元 / 查今天的記帳 / 這個月花了多少")
+async def slash_expense(interaction: discord.Interaction, text: str):
+    await interaction.response.defer()
+    context = {"channel_id": interaction.channel_id or 0}
+    result = await router.route(interaction.user.id, text, context=context)
+    if result.pending:
+        conversations.set_pending(
+            interaction.user.id,
+            result.pending["service"],
+            result.pending["data"],
+        )
+    chunks = _split_message(result.reply)
+    await interaction.followup.send(chunks[0])
+    for chunk in chunks[1:]:
+        await interaction.followup.send(chunk)
+
+
+@tree.command(name="remind", description="提醒 - 設定、查詢或刪除提醒事項")
+@app_commands.describe(text="用自然語言描述，例：30分鐘後提醒我開會 / 每天9點提醒我喝水 / 查看提醒清單")
+async def slash_remind(interaction: discord.Interaction, text: str):
+    await interaction.response.defer()
+    context = {"channel_id": interaction.channel_id or 0}
+    result = await router.route(interaction.user.id, text, context=context)
+    chunks = _split_message(result.reply)
+    await interaction.followup.send(chunks[0])
+    for chunk in chunks[1:]:
+        await interaction.followup.send(chunk)
+
+
+@tree.command(name="report", description="月報表 - 查看指定月份的支出統計（預設為本月）")
+@app_commands.describe(year_month="年月，格式 YYYY-MM，例：2026-04（留空為本月）")
+async def slash_report(interaction: discord.Interaction, year_month: str = ""):
+    from datetime import datetime
+    await interaction.response.defer()
+    if not year_month:
+        year_month = datetime.now().strftime("%Y-%m")
+    expense_svc = router.get_service("expense")
+    if expense_svc:
+        result = expense_svc._query_monthly(year_month)
+    else:
+        from services.base_service import ServiceResult
+        result = ServiceResult(reply="❌ 記帳服務不可用。")
+    chunks = _split_message(result.reply)
+    await interaction.followup.send(chunks[0])
+    for chunk in chunks[1:]:
+        await interaction.followup.send(chunk)
+
+
 # ── Bot 事件 ───────────────────────────────────
 
 @client.event
 async def on_ready() -> None:
     logger.info("🤖 Bot 上線：%s (ID: %s)", client.user, client.user.id)
+
+    # 確保 reminder 資料表存在
+    try:
+        reminder_db.ensure_table()
+        logger.info("✅ reminder 資料表確認完成")
+    except Exception as e:
+        logger.error("❌ reminder 資料表初始化失敗：%s", e)
 
     # 注入 Discord client 到 ReminderManager
     reminder_manager.set_discord_client(client)
@@ -64,15 +144,20 @@ async def on_ready() -> None:
     # 載入持久化的提醒，取得過期與待執行清單
     overdue, upcoming = reminder_manager.load()
 
-    # 通知用戶過期的提醒
     if overdue:
         logger.info("發現 %d 個過期提醒，通知用戶", len(overdue))
         await reminder_manager.notify_overdue(overdue)
 
-    # 為待執行的提醒建立 asyncio task
     if upcoming:
         reminder_manager.schedule_all()
         logger.info("已排程 %d 個提醒", len(upcoming))
+
+    # 同步 slash commands
+    try:
+        synced = await tree.sync()
+        logger.info("✅ 已同步 %d 個 slash commands", len(synced))
+    except Exception as e:
+        logger.error("❌ slash commands 同步失敗：%s", e)
 
     await client.change_presence(
         activity=discord.Activity(
@@ -96,7 +181,6 @@ async def on_message(message: discord.Message) -> None:
         if not RESPOND_TO_DM:
             return
     else:
-        # 伺服器訊息
         if ALLOWED_CHANNEL_IDS and message.channel.id not in ALLOWED_CHANNEL_IDS:
             return
         if REQUIRE_MENTION and not is_mention:
@@ -114,7 +198,7 @@ async def on_message(message: discord.Message) -> None:
 
     user_id = message.author.id
 
-    # ── 處理等待確認的狀態（目前僅 expense 會用到）──
+    # ── 處理等待確認的狀態 ──
     pending = conversations.get_pending(user_id)
 
     if pending:
@@ -124,12 +208,15 @@ async def on_message(message: discord.Message) -> None:
                 async with message.channel.typing():
                     result = await service.confirm(user_id, pending["data"])
                 conversations.clear_pending(user_id)
-                await message.reply(result.reply)
+                chunks = _split_message(result.reply)
+                await message.reply(chunks[0])
+                for chunk in chunks[1:]:
+                    await message.channel.send(chunk)
             return
 
         elif conversations.is_cancel(content):
             conversations.clear_pending(user_id)
-            await message.reply("❌ 已取消，不記帳。")
+            await message.reply("❌ 已取消。")
             return
 
         else:
@@ -149,7 +236,10 @@ async def on_message(message: discord.Message) -> None:
             result.pending["data"],
         )
 
-    await message.reply(result.reply)
+    chunks = _split_message(result.reply)
+    await message.reply(chunks[0])
+    for chunk in chunks[1:]:
+        await message.channel.send(chunk)
 
 
 # ── 啟動 ───────────────────────────────────────

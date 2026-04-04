@@ -23,6 +23,14 @@ DB_CONFIG: dict = {
     "database": os.getenv("DB_NAME", ""),
 }
 
+# 提醒功能使用獨立資料庫（同帳號，不同 DB）
+REMINDER_DB_CONFIG: dict = {
+    "host":     os.getenv("DB_HOST", "localhost"),
+    "user":     os.getenv("DB_USER", ""),
+    "password": os.getenv("DB_PASSWORD", ""),
+    "database": os.getenv("REMINDER_DB_NAME", ""),
+}
+
 # ── Bot 行為 ──────────────────────────────────
 # 允許回應的頻道 ID（空 list = 所有頻道）
 _channel_ids = os.getenv("ALLOWED_CHANNEL_IDS", "")

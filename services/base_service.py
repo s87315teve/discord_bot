@@ -39,6 +39,7 @@ class ServiceResult:
 
 class BaseService:
     name: str = "base"          # 唯一識別名稱
+    description: str = ""       # 用於 router 動態組分類 prompt 的描述
     intents: list[str] = []     # 這個服務負責的 intent
 
     def __init__(self, llm: "LLMService"):

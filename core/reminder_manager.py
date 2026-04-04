@@ -2,21 +2,44 @@
 ReminderManager - 管理提醒事項的狀態與排程
 
 職責：
-  - 記憶體內維護所有提醒
-  - 持久化到 reminders.json（Bot 重啟後可還原）
+  - 記憶體內維護所有提醒（以 reminder_id 為 key 的 dict）
+  - 持久化到 MySQL（REMINDER_DB_NAME 資料庫）
   - 為每個提醒建立 asyncio task，到點時發送 Discord 訊息
   - 重啟時通知用戶哪些提醒已過期
+  - 支援重複提醒（daily / weekly / monthly），觸發後自動重新排程
 """
 import asyncio
-import json
 import logging
 import uuid
-from datetime import datetime
-from pathlib import Path
+from datetime import datetime, timedelta
+
+import db.reminder_db as reminder_db
 
 logger = logging.getLogger(__name__)
 
-REMINDERS_FILE = Path(__file__).parent.parent / "reminders.json"
+_RECURRENCE_LABELS = {
+    "daily":   "每天",
+    "weekly":  "每週",
+    "monthly": "每月",
+}
+
+
+def _next_recurrence(remind_at: datetime, recurrence: str) -> datetime:
+    """計算重複提醒的下一次時間"""
+    if recurrence == "daily":
+        return remind_at + timedelta(days=1)
+    if recurrence == "weekly":
+        return remind_at + timedelta(weeks=1)
+    if recurrence == "monthly":
+        month = remind_at.month + 1
+        year = remind_at.year + (month - 1) // 12
+        month = (month - 1) % 12 + 1
+        # 處理月底天數問題（例如 1/31 → 2/28）
+        import calendar
+        max_day = calendar.monthrange(year, month)[1]
+        day = min(remind_at.day, max_day)
+        return remind_at.replace(year=year, month=month, day=day)
+    return remind_at
 
 
 class ReminderManager:
@@ -34,18 +57,29 @@ class ReminderManager:
 
     # ── CRUD ─────────────────────────────────────────────────────────────
 
-    def add(self, user_id: int, channel_id: int, text: str, remind_at: datetime) -> str:
+    def add(
+        self,
+        user_id: int,
+        channel_id: int,
+        text: str,
+        remind_at: datetime,
+        recurrence: str = "none",
+    ) -> str:
         """新增一個提醒，回傳 reminder_id。"""
         reminder_id = str(uuid.uuid4())[:8]
+        remind_at_str = remind_at.isoformat()
         self._reminders[reminder_id] = {
             "id": reminder_id,
             "user_id": user_id,
             "channel_id": channel_id,
             "text": text,
-            "remind_at": remind_at.isoformat(),
+            "remind_at": remind_at_str,
+            "recurrence": recurrence,
             "created_at": datetime.now().isoformat(),
         }
-        self._save()
+        reminder_db.insert_reminder(
+            reminder_id, user_id, channel_id, text, remind_at_str, recurrence
+        )
         return reminder_id
 
     def get_user_reminders(self, user_id: int) -> list[dict]:
@@ -61,47 +95,33 @@ class ReminderManager:
 
         del self._reminders[reminder_id]
 
-        # 取消對應的 asyncio task
         task = self._tasks.pop(reminder_id, None)
         if task and not task.done():
             task.cancel()
 
-        self._save()
+        reminder_db.delete_reminder(reminder_id)
         return True
 
-    # ── 持久化 ────────────────────────────────────────────────────────────
-
-    def _save(self) -> None:
-        data = {"reminders": list(self._reminders.values())}
-        try:
-            REMINDERS_FILE.write_text(
-                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-        except Exception as e:
-            logger.error("儲存提醒失敗：%s", e)
+    # ── 啟動時載入 ────────────────────────────────────────────────────────
 
     def load(self) -> tuple[list[dict], list[dict]]:
         """
-        從檔案載入提醒。
+        從資料庫載入提醒。
         回傳 (overdue_list, upcoming_list)
         - overdue：已過期，需通知用戶
         - upcoming：尚未到期，載入到記憶體等待排程
         """
-        if not REMINDERS_FILE.exists():
-            return [], []
-
         try:
-            data = json.loads(REMINDERS_FILE.read_text(encoding="utf-8"))
-            reminders = data.get("reminders", [])
+            all_reminders = reminder_db.get_all_reminders()
         except Exception as e:
-            logger.error("讀取提醒檔案失敗：%s", e)
+            logger.error("讀取提醒資料庫失敗：%s", e)
             return [], []
 
         now = datetime.now()
         overdue: list[dict] = []
         upcoming: list[dict] = []
 
-        for r in reminders:
+        for r in all_reminders:
             try:
                 remind_at = datetime.fromisoformat(r["remind_at"])
             except (KeyError, ValueError):
@@ -109,12 +129,10 @@ class ReminderManager:
 
             if remind_at <= now:
                 overdue.append(r)
+                reminder_db.delete_reminder(r["id"])
             else:
                 self._reminders[r["id"]] = r
                 upcoming.append(r)
-
-        # 儲存時排除過期的（只保留 upcoming）
-        self._save()
 
         logger.info(
             "載入提醒：%d 個過期，%d 個待執行",
@@ -143,7 +161,7 @@ class ReminderManager:
         self._tasks[reminder["id"]] = task
 
     async def _fire_reminder(self, reminder: dict) -> None:
-        """等到時間到，發送 Discord 訊息，然後清除提醒。"""
+        """等到時間到，發送 Discord 訊息，然後處理（刪除或重新排程）。"""
         remind_at = datetime.fromisoformat(reminder["remind_at"])
         delay = (remind_at - datetime.now()).total_seconds()
 
@@ -151,17 +169,29 @@ class ReminderManager:
             try:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
-                return  # 被 delete() 取消，直接結束
+                return
 
-        # 發送提醒訊息
         if self._discord_client:
             await self._send_reminder_message(reminder)
 
-        # 清除記憶體與檔案
         reminder_id = reminder["id"]
-        self._reminders.pop(reminder_id, None)
-        self._tasks.pop(reminder_id, None)
-        self._save()
+        recurrence = reminder.get("recurrence", "none")
+
+        if recurrence != "none":
+            # 計算下一次時間並重新排程
+            next_at = _next_recurrence(remind_at, recurrence)
+            next_at_str = next_at.isoformat()
+
+            self._reminders[reminder_id]["remind_at"] = next_at_str
+            reminder_db.update_remind_at(reminder_id, next_at_str)
+
+            self._tasks.pop(reminder_id, None)
+            self._schedule_one(self._reminders[reminder_id])
+            logger.info("重複提醒 %s 已重新排程至 %s", reminder_id, next_at_str)
+        else:
+            self._reminders.pop(reminder_id, None)
+            self._tasks.pop(reminder_id, None)
+            reminder_db.delete_reminder(reminder_id)
 
     async def _send_reminder_message(self, reminder: dict) -> None:
         """嘗試在原頻道發送，失敗則改 DM。"""
@@ -169,19 +199,21 @@ class ReminderManager:
         user_id = reminder["user_id"]
         channel_id = reminder["channel_id"]
 
-        # 先試原頻道
+        recurrence = reminder.get("recurrence", "none")
+        recur_label = _RECURRENCE_LABELS.get(recurrence, "")
+        recur_suffix = f"　🔁 {recur_label}" if recur_label else ""
+
         channel = self._discord_client.get_channel(channel_id)
         if channel:
             try:
-                await channel.send(f"⏰ <@{user_id}> 提醒：**{text}**")
+                await channel.send(f"⏰ <@{user_id}> 提醒：**{text}**{recur_suffix}")
                 return
             except Exception as e:
                 logger.warning("原頻道發送失敗（%s），改 DM：%s", channel_id, e)
 
-        # 改 DM
         try:
             user = await self._discord_client.fetch_user(user_id)
-            await user.send(f"⏰ 提醒：**{text}**")
+            await user.send(f"⏰ 提醒：**{text}**{recur_suffix}")
         except Exception as e:
             logger.error("DM 用戶 %s 失敗：%s", user_id, e)
 
@@ -192,13 +224,12 @@ class ReminderManager:
         if not overdue or not self._discord_client:
             return
 
-        # 按 user_id 分組
         by_user: dict[int, list[dict]] = {}
         for r in overdue:
             by_user.setdefault(r["user_id"], []).append(r)
 
         for user_id, items in by_user.items():
-            lines = [f"⚠️ Bot 重啟時發現以下提醒已過期，無法準時提醒你，非常抱歉！"]
+            lines = ["⚠️ Bot 重啟時發現以下提醒已過期，無法準時提醒你，非常抱歉！"]
             for r in items:
                 remind_at_str = r["remind_at"][:16].replace("T", " ")
                 lines.append(f"• {remind_at_str}　{r['text']}")

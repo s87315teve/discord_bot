@@ -2,26 +2,17 @@
 Service Router - 決定把訊息交給哪個 Service 處理
 
 路由策略：
-  1. 用 LLM 輕量分類訊息屬於哪個 service
+  1. 根據已註冊服務的 description 動態組 prompt，呼叫 LLM 分類
   2. 找到對應 service 呼叫 handle()
   3. 找不到時 fallback 到 default service
+  4. LLM 呼叫失敗自動 retry 一次
 """
+import asyncio
 import json
 import logging
 from services.base_service import BaseService, ServiceResult
 
 logger = logging.getLogger(__name__)
-
-_CLASSIFY_PROMPT = """\
-你是一個意圖分類器，根據用戶訊息判斷屬於哪種服務，只回覆合法 JSON。
-
-服務分類：
-- "expense"：記帳、記錄支出、花費金額相關、查詢某天記帳記錄
-- "reminder"：設定提醒、查詢提醒、刪除提醒、查提醒清單
-- "chat"：打招呼、問 Bot 有什麼功能、一般聊天、其他
-
-只回覆：{"service": "expense" | "reminder" | "chat"}
-"""
 
 
 class ServiceRouter:
@@ -61,7 +52,6 @@ class ServiceRouter:
 
         service = self._services.get(service_name)
         if not service:
-            # fallback 到 default
             service_name = self._default_service
             service = self._services.get(service_name) if service_name else None
 
@@ -71,21 +61,46 @@ class ServiceRouter:
 
         return await service.handle(user_id, content, context)
 
+    def _build_classify_prompt(self) -> str:
+        """根據已註冊服務的 description 動態組分類 prompt。"""
+        lines = [
+            "你是一個意圖分類器，根據用戶訊息判斷屬於哪種服務，只回覆合法 JSON。",
+            "",
+            "服務分類：",
+        ]
+        service_names = []
+        for name, service in self._services.items():
+            if service.description:
+                lines.append(f'- "{name}"：{service.description}')
+                service_names.append(f'"{name}"')
+
+        options = " | ".join(service_names)
+        lines.append(f'\n只回覆：{{"service": {options}}}')
+        return "\n".join(lines)
+
     async def _classify(self, content: str) -> str:
-        """呼叫 LLM 分類訊息屬於哪個 service，失敗時回傳 default。"""
+        """呼叫 LLM 分類訊息屬於哪個 service，失敗時 retry 一次，仍失敗則回傳 default。"""
         if not self._llm:
             return self._default_service or "unknown"
 
+        prompt = self._build_classify_prompt()
         messages = [
-            {"role": "system", "content": _CLASSIFY_PROMPT},
+            {"role": "system", "content": prompt},
             {"role": "user", "content": content},
         ]
-        try:
-            raw = await self._llm.chat(messages, json_mode=True)
-            result = json.loads(raw)
-            service = result.get("service", "chat")
-            logger.debug("Intent 分類：%r → %s", content[:30], service)
-            return service
-        except Exception as e:
-            logger.warning("Intent 分類失敗，使用 default：%s", e)
-            return self._default_service or "chat"
+
+        for attempt in range(2):
+            try:
+                raw = await self._llm.chat(messages, json_mode=True)
+                result = json.loads(raw)
+                service = result.get("service", "chat")
+                logger.debug("Intent 分類：%r → %s", content[:30], service)
+                return service
+            except Exception as e:
+                if attempt == 0:
+                    logger.warning("Intent 分類失敗，重試中：%s", e)
+                    await asyncio.sleep(1)
+                else:
+                    logger.warning("Intent 分類重試失敗，使用 default：%s", e)
+
+        return self._default_service or "chat"
