@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            primary: { DEFAULT: '#6366f1', hover: '#4f46e5' },
+            danger:  { DEFAULT: '#ef4444', hover: '#dc2626' },
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body { font-family: 'Inter', 'Noto Sans TC', sans-serif; }
+    .tab-active   { border-bottom: 3px solid #6366f1; color: #6366f1; font-weight: 600; }
+    .tab-inactive { border-bottom: 3px solid transparent; color: #6b7280; }
+    .tab-inactive:hover { color: #4b5563; }
+    .fade-in { animation: fadeIn .2s ease; }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+    .toast { transition: opacity .3s ease; }
+    input, select, textarea {
+      outline: none;
+      border: 1px solid #d1d5db;
+      border-radius: .5rem;
+      padding: .4rem .7rem;
+      font-size: .875rem;
+      width: 100%;
+      background: white;
+    }
+    input:focus, select:focus, textarea:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,.15); }
+    .btn { display:inline-flex; align-items:center; gap:.3rem; padding:.4rem .9rem; border-radius:.5rem; font-size:.85rem; font-weight:500; cursor:pointer; transition:background .15s; }
+    .btn-primary { background:#6366f1; color:white; } .btn-primary:hover { background:#4f46e5; }
+    .btn-danger  { background:#ef4444; color:white; } .btn-danger:hover  { background:#dc2626; }
+    .btn-ghost   { background:#f3f4f6; color:#374151; } .btn-ghost:hover  { background:#e5e7eb; }
+    .btn-success { background:#22c55e; color:white; } .btn-success:hover { background:#16a34a; }
+    tr:hover td { background:#fafafa; }
+    .badge { display:inline-block; padding:.15rem .55rem; border-radius:9999px; font-size:.75rem; font-weight:600; }
+    .badge-blue   { background:#eff6ff; color:#3b82f6; }
+    .badge-green  { background:#f0fdf4; color:#22c55e; }
+    .badge-orange { background:#fff7ed; color:#f97316; }
+    .badge-purple { background:#faf5ff; color:#a855f7; }
+    .badge-gray   { background:#f9fafb; color:#6b7280; }
+    .modal-backdrop { position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:50; }
+    .modal-box { background:white; border-radius:1rem; padding:2rem; width:92%; max-width:480px; box-shadow:0 20px 60px rgba(0,0,0,.18); }
+    .skeleton { background: linear-gradient(90deg,#f0f0f0 25%,#e0e0e0 50%,#f0f0f0 75%); background-size:200% 100%; animation:shimmer 1.2s infinite; border-radius:.4rem; }
+    @keyframes shimmer { 0%{background-position:200% 0} 100%{background-position:-200% 0} }
+    .chart-bar { transition: height .4s ease; }
+    ::-webkit-scrollbar { width:6px; height:6px; }
+    ::-webkit-scrollbar-track { background:#f1f5f9; }
+    ::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:3px; }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+
+<!-- Topbar -->
+<header class="bg-white border-b border-gray-200 sticky top-0 z-40">
+  <div class="max-w-6xl mx-auto px-6 flex items-center justify-between h-14">
+    <div class="flex items-center gap-2">
+      <span class="text-2xl">🤖</span>
+      <span class="font-bold text-gray-800 text-lg">Bot Dashboard</span>
+    </div>
+    <div id="toast" class="toast opacity-0 text-sm px-4 py-2 rounded-lg font-medium pointer-events-none"></div>
+    <div class="text-sm text-gray-400" id="clock"></div>
+  </div>
+  <!-- Tabs -->
+  <div class="max-w-6xl mx-auto px-6 flex gap-6">
+    <button class="tab py-3 text-sm transition-colors tab-active" data-tab="expenses">💰 記帳</button>
+    <button class="tab py-3 text-sm transition-colors tab-inactive" data-tab="reminders">⏰ 提醒事項</button>
+  </div>
+</header>
+
+<!-- ═══════════════════ EXPENSES TAB ═══════════════════ -->
+<div id="tab-expenses" class="tab-content max-w-6xl mx-auto px-6 py-6 fade-in">
+
+  <!-- Controls row -->
+  <div class="flex flex-wrap items-end gap-3 mb-6">
+    <div>
+      <label class="block text-xs text-gray-500 mb-1">月份</label>
+      <input type="month" id="monthPicker" class="w-40" />
+    </div>
+    <div>
+      <label class="block text-xs text-gray-500 mb-1">開始日期</label>
+      <input type="date" id="startDate" class="w-40" />
+    </div>
+    <div>
+      <label class="block text-xs text-gray-500 mb-1">結束日期</label>
+      <input type="date" id="endDate" class="w-40" />
+    </div>
+    <button class="btn btn-ghost" onclick="applyDateRange()">🔍 查詢區間</button>
+    <button class="btn btn-ghost" onclick="resetToMonth()">↩ 重設</button>
+    <button class="btn btn-primary ml-auto" onclick="openAddExpense()">＋ 新增記帳</button>
+  </div>
+
+  <!-- Summary cards -->
+  <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6" id="summaryCards">
+    <div class="skeleton h-20 rounded-xl"></div>
+    <div class="skeleton h-20 rounded-xl"></div>
+    <div class="skeleton h-20 rounded-xl"></div>
+    <div class="skeleton h-20 rounded-xl"></div>
+  </div>
+
+  <!-- Main content: table + chart -->
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+    <!-- Table -->
+    <div class="lg:col-span-2 bg-white rounded-xl border border-gray-200 overflow-hidden">
+      <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+        <span class="font-semibold text-gray-700" id="tableTitle">本月支出</span>
+        <span class="text-xs text-gray-400" id="recordCount"></span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
+              <th class="px-5 py-3 text-left">日期</th>
+              <th class="px-5 py-3 text-left">類別</th>
+              <th class="px-5 py-3 text-right">金額</th>
+              <th class="px-5 py-3 text-left">備註</th>
+              <th class="px-5 py-3 text-center">操作</th>
+            </tr>
+          </thead>
+          <tbody id="expenseTable" class="divide-y divide-gray-50">
+            <tr><td colspan="5" class="text-center py-10 text-gray-400">載入中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Category chart -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+      <h3 class="font-semibold text-gray-700 mb-4">類別分佈</h3>
+      <div id="categoryChart" class="space-y-3">
+        <div class="skeleton h-6 rounded"></div>
+        <div class="skeleton h-6 rounded"></div>
+        <div class="skeleton h-6 rounded"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════ REMINDERS TAB ═══════════════════ -->
+<div id="tab-reminders" class="tab-content hidden max-w-6xl mx-auto px-6 py-6 fade-in">
+
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h2 class="font-semibold text-gray-700 text-lg">提醒事項</h2>
+      <p class="text-xs text-gray-400 mt-0.5">由 Discord Bot 設定，此處僅供查看與刪除</p>
+    </div>
+    <button class="btn btn-ghost" onclick="loadReminders()">↻ 重新整理</button>
+  </div>
+
+  <!-- Filter row -->
+  <div class="flex gap-3 mb-4">
+    <button class="btn btn-ghost text-xs filter-btn active-filter" data-filter="all" onclick="filterReminders('all', this)">全部</button>
+    <button class="btn btn-ghost text-xs filter-btn" data-filter="upcoming" onclick="filterReminders('upcoming', this)">即將到來</button>
+    <button class="btn btn-ghost text-xs filter-btn" data-filter="overdue" onclick="filterReminders('overdue', this)">已過期</button>
+    <button class="btn btn-ghost text-xs filter-btn" data-filter="repeat" onclick="filterReminders('repeat', this)">重複提醒</button>
+  </div>
+
+  <div id="reminderCards" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+    <div class="skeleton h-32 rounded-xl"></div>
+    <div class="skeleton h-32 rounded-xl"></div>
+    <div class="skeleton h-32 rounded-xl"></div>
+  </div>
+  <p id="noReminders" class="hidden text-center py-16 text-gray-400">沒有提醒事項</p>
+</div>
+
+<!-- ═══════════════════ MODAL: Add/Edit Expense ═══════════════════ -->
+<div id="expenseModal" class="modal-backdrop hidden" onclick="closeModal(event)">
+  <div class="modal-box" onclick="event.stopPropagation()">
+    <h2 class="text-lg font-bold text-gray-800 mb-5" id="modalTitle">新增記帳</h2>
+    <div class="space-y-4">
+      <div>
+        <label class="block text-xs text-gray-500 mb-1">日期</label>
+        <input type="date" id="expDate" />
+      </div>
+      <div>
+        <label class="block text-xs text-gray-500 mb-1">類別</label>
+        <div class="flex gap-2">
+          <select id="expCategory" class="flex-1"></select>
+          <input type="text" id="expCategoryNew" placeholder="或輸入新類別" class="flex-1" />
+        </div>
+      </div>
+      <div>
+        <label class="block text-xs text-gray-500 mb-1">金額 (NT$)</label>
+        <input type="number" id="expAmount" min="0" step="1" placeholder="0" />
+      </div>
+      <div>
+        <label class="block text-xs text-gray-500 mb-1">備註</label>
+        <input type="text" id="expNote" placeholder="可留空" />
+      </div>
+    </div>
+    <div class="flex gap-3 mt-6 justify-end">
+      <button class="btn btn-ghost" onclick="document.getElementById('expenseModal').classList.add('hidden')">取消</button>
+      <button class="btn btn-primary" id="modalSaveBtn" onclick="saveExpense()">儲存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════ MODAL: Confirm Delete ═══════════════════ -->
+<div id="confirmModal" class="modal-backdrop hidden" onclick="closeConfirm(event)">
+  <div class="modal-box text-center" onclick="event.stopPropagation()">
+    <div class="text-5xl mb-4">🗑️</div>
+    <h2 class="text-lg font-bold text-gray-800 mb-2">確認刪除？</h2>
+    <p class="text-sm text-gray-500 mb-6" id="confirmMsg">此操作無法復原。</p>
+    <div class="flex gap-3 justify-center">
+      <button class="btn btn-ghost" onclick="document.getElementById('confirmModal').classList.add('hidden')">取消</button>
+      <button class="btn btn-danger" id="confirmOkBtn">確認刪除</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ─── State ──────────────────────────────────────────────────────────────────
+let expenses = [];
+let categories = [];
+let reminders = [];
+let reminderFilter = 'all';
+let editingId = null;
+let currentMonth = '';
+
+// ─── Init ────────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+  const today = new Date();
+  currentMonth = today.toISOString().slice(0, 7);
+  document.getElementById('monthPicker').value = currentMonth;
+  document.getElementById('monthPicker').addEventListener('change', e => {
+    currentMonth = e.target.value;
+    loadExpenses();
+  });
+  loadExpenses();
+  loadCategories();
+  updateClock();
+  setInterval(updateClock, 1000);
+
+  // Tab switching
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(t => t.className = t.className.replace('tab-active','tab-inactive'));
+      btn.className = btn.className.replace('tab-inactive','tab-active');
+      document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
+      const target = document.getElementById('tab-' + btn.dataset.tab);
+      target.classList.remove('hidden');
+      target.classList.add('fade-in');
+      if (btn.dataset.tab === 'reminders') loadReminders();
+    });
+  });
+});
+
+function updateClock() {
+  document.getElementById('clock').textContent = new Date().toLocaleString('zh-TW', {hour12:false});
+}
+
+// ─── Toast ───────────────────────────────────────────────────────────────────
+function showToast(msg, type = 'success') {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast text-sm px-4 py-2 rounded-lg font-medium pointer-events-none ' +
+    (type === 'success' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700');
+  el.style.opacity = '1';
+  setTimeout(() => { el.style.opacity = '0'; }, 2200);
+}
+
+// ─── Expenses ────────────────────────────────────────────────────────────────
+async function loadExpenses() {
+  const start = document.getElementById('startDate').value;
+  const end   = document.getElementById('endDate').value;
+  let url;
+  if (start && end) {
+    url = `/api/expenses?start=${start}&end=${end}`;
+    document.getElementById('tableTitle').textContent = `${start} ～ ${end}`;
+  } else {
+    url = `/api/expenses?month=${currentMonth}`;
+    document.getElementById('tableTitle').textContent = `${currentMonth} 支出`;
+    loadSummary(currentMonth);
+  }
+  const res = await fetch(url);
+  expenses = await res.json();
+  renderExpenseTable();
+  if (start && end) renderSummaryFromExpenses();
+}
+
+async function loadSummary(month) {
+  const res = await fetch(`/api/expenses/summary?month=${month}`);
+  const data = await res.json();
+  renderSummaryCards(data);
+  renderCategoryChart(data.categories);
+}
+
+function renderSummaryCards(data) {
+  const cats = data.categories || [];
+  const topCat = cats[0] || {name: '—', total: 0};
+  const days = new Set((expenses || []).map(e => e.date)).size;
+  const html = `
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+      <p class="text-xs text-gray-400 mb-1">總支出</p>
+      <p class="text-2xl font-bold text-gray-800">$${data.total.toLocaleString()}</p>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+      <p class="text-xs text-gray-400 mb-1">筆數</p>
+      <p class="text-2xl font-bold text-indigo-600">${(expenses||[]).length}</p>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+      <p class="text-xs text-gray-400 mb-1">消費天數</p>
+      <p class="text-2xl font-bold text-blue-600">${days} 天</p>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+      <p class="text-xs text-gray-400 mb-1">最大類別</p>
+      <p class="text-xl font-bold text-purple-600">${topCat.name}</p>
+      <p class="text-xs text-gray-400">$${topCat.total.toLocaleString()}</p>
+    </div>
+  `;
+  document.getElementById('summaryCards').innerHTML = html;
+}
+
+function renderSummaryFromExpenses() {
+  const total = expenses.reduce((s, e) => s + e.amount, 0);
+  const catMap = {};
+  expenses.forEach(e => { catMap[e.category] = (catMap[e.category]||0) + e.amount; });
+  const cats = Object.entries(catMap).map(([name,total]) => ({name,total})).sort((a,b)=>b.total-a.total);
+  renderSummaryCards({total, categories: cats});
+  renderCategoryChart(cats);
+}
+
+const BADGE_COLORS = ['badge-blue','badge-green','badge-orange','badge-purple','badge-gray'];
+const BAR_COLORS   = ['bg-indigo-400','bg-green-400','bg-orange-400','bg-purple-400','bg-gray-400'];
+
+function categoryBadge(cat, idx) {
+  const cls = BADGE_COLORS[idx % BADGE_COLORS.length];
+  return `<span class="badge ${cls}">${cat}</span>`;
+}
+
+function renderExpenseTable() {
+  const tbody = document.getElementById('expenseTable');
+  document.getElementById('recordCount').textContent = `共 ${expenses.length} 筆`;
+  if (!expenses.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="text-center py-12 text-gray-300">本期無記錄</td></tr>';
+    return;
+  }
+  // build category index for colors
+  const catOrder = [...new Set(expenses.map(e=>e.category))];
+  tbody.innerHTML = expenses.map(e => {
+    const ci = catOrder.indexOf(e.category);
+    return `
+      <tr class="transition-colors">
+        <td class="px-5 py-3 text-gray-600 whitespace-nowrap">${e.date}</td>
+        <td class="px-5 py-3">${categoryBadge(e.category, ci)}</td>
+        <td class="px-5 py-3 text-right font-semibold text-gray-800">$${Number(e.amount).toLocaleString()}</td>
+        <td class="px-5 py-3 text-gray-500 max-w-[160px] truncate" title="${e.note||''}">${e.note||'—'}</td>
+        <td class="px-5 py-3 text-center whitespace-nowrap">
+          <button class="btn btn-ghost text-xs py-1 px-2 mr-1" onclick="openEditExpense(${e.id})">✏️</button>
+          <button class="btn btn-danger text-xs py-1 px-2" onclick="confirmDeleteExpense(${e.id})">🗑️</button>
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+function renderCategoryChart(categories) {
+  const el = document.getElementById('categoryChart');
+  if (!categories || !categories.length) { el.innerHTML = '<p class="text-sm text-gray-300">無資料</p>'; return; }
+  const max = categories[0].total;
+  el.innerHTML = categories.map((c, i) => {
+    const pct = Math.round(c.total / max * 100);
+    const barCls = BAR_COLORS[i % BAR_COLORS.length];
+    return `
+      <div>
+        <div class="flex justify-between text-xs mb-1">
+          <span class="text-gray-600 font-medium">${c.name}</span>
+          <span class="text-gray-500">$${c.total.toLocaleString()}</span>
+        </div>
+        <div class="h-2.5 rounded-full bg-gray-100 overflow-hidden">
+          <div class="${barCls} h-full rounded-full chart-bar" style="width:${pct}%"></div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+// ─── Add / Edit Expense ──────────────────────────────────────────────────────
+async function loadCategories() {
+  const res = await fetch('/api/categories');
+  categories = await res.json();
+  const sel = document.getElementById('expCategory');
+  sel.innerHTML = categories.map(c => `<option value="${c}">${c}</option>`).join('');
+}
+
+function openAddExpense() {
+  editingId = null;
+  document.getElementById('modalTitle').textContent = '新增記帳';
+  document.getElementById('expDate').value = new Date().toISOString().slice(0,10);
+  document.getElementById('expAmount').value = '';
+  document.getElementById('expNote').value = '';
+  document.getElementById('expCategoryNew').value = '';
+  document.getElementById('expenseModal').classList.remove('hidden');
+}
+
+function openEditExpense(id) {
+  const exp = expenses.find(e => e.id === id);
+  if (!exp) return;
+  editingId = id;
+  document.getElementById('modalTitle').textContent = '編輯記帳';
+  document.getElementById('expDate').value = exp.date;
+  document.getElementById('expAmount').value = exp.amount;
+  document.getElementById('expNote').value = exp.note || '';
+  document.getElementById('expCategoryNew').value = '';
+  const sel = document.getElementById('expCategory');
+  sel.value = exp.category;
+  document.getElementById('expenseModal').classList.remove('hidden');
+}
+
+async function saveExpense() {
+  const rawCat = document.getElementById('expCategoryNew').value.trim();
+  const category = rawCat || document.getElementById('expCategory').value;
+  const payload = {
+    date:     document.getElementById('expDate').value,
+    category,
+    amount:   parseFloat(document.getElementById('expAmount').value),
+    note:     document.getElementById('expNote').value.trim(),
+  };
+  if (!payload.date || !payload.category || isNaN(payload.amount)) {
+    showToast('請填寫日期、類別、金額', 'error'); return;
+  }
+  const url    = editingId ? `/api/expenses/${editingId}` : '/api/expenses';
+  const method = editingId ? 'PUT' : 'POST';
+  const res    = await fetch(url, { method, headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+  if (res.ok) {
+    document.getElementById('expenseModal').classList.add('hidden');
+    showToast(editingId ? '已更新' : '已新增');
+    loadExpenses();
+    loadCategories();
+  } else {
+    showToast('儲存失敗', 'error');
+  }
+}
+
+function confirmDeleteExpense(id) {
+  const exp = expenses.find(e => e.id === id);
+  document.getElementById('confirmMsg').textContent =
+    exp ? `刪除「${exp.category}」$${exp.amount}（${exp.date}）？` : '確認刪除此筆記錄？';
+  document.getElementById('confirmOkBtn').onclick = async () => {
+    const res = await fetch(`/api/expenses/${id}`, { method: 'DELETE' });
+    document.getElementById('confirmModal').classList.add('hidden');
+    if (res.ok) { showToast('已刪除'); loadExpenses(); }
+    else showToast('刪除失敗', 'error');
+  };
+  document.getElementById('confirmModal').classList.remove('hidden');
+}
+
+// ─── Date Range ──────────────────────────────────────────────────────────────
+function applyDateRange() {
+  const s = document.getElementById('startDate').value;
+  const e = document.getElementById('endDate').value;
+  if (!s || !e) { showToast('請選擇開始與結束日期', 'error'); return; }
+  loadExpenses();
+}
+
+function resetToMonth() {
+  document.getElementById('startDate').value = '';
+  document.getElementById('endDate').value = '';
+  document.getElementById('monthPicker').value = currentMonth;
+  loadExpenses();
+}
+
+// ─── Reminders ───────────────────────────────────────────────────────────────
+const RECURRENCE_LABEL = { none:'單次', daily:'每日', weekly:'每週', monthly:'每月' };
+const RECURRENCE_BADGE = { none:'badge-gray', daily:'badge-blue', weekly:'badge-green', monthly:'badge-orange' };
+
+async function loadReminders() {
+  const res = await fetch('/api/reminders');
+  reminders = await res.json();
+  renderReminders();
+}
+
+function filterReminders(f, btn) {
+  reminderFilter = f;
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active-filter','bg-indigo-50','text-indigo-600'));
+  btn.classList.add('active-filter','bg-indigo-50','text-indigo-600');
+  renderReminders();
+}
+
+function renderReminders() {
+  const now = new Date();
+  let list = reminders;
+  if (reminderFilter === 'upcoming') list = reminders.filter(r => new Date(r.remind_at) > now);
+  if (reminderFilter === 'overdue')  list = reminders.filter(r => new Date(r.remind_at) <= now && r.recurrence === 'none');
+  if (reminderFilter === 'repeat')   list = reminders.filter(r => r.recurrence !== 'none');
+
+  const container = document.getElementById('reminderCards');
+  const empty     = document.getElementById('noReminders');
+
+  if (!list.length) {
+    container.innerHTML = '';
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+
+  container.innerHTML = list.map(r => {
+    const at     = new Date(r.remind_at);
+    const isOver = at <= now && r.recurrence === 'none';
+    const diff   = at - now;
+    const diffStr = formatTimeDiff(diff);
+    const recBadge = `<span class="badge ${RECURRENCE_BADGE[r.recurrence]}">${RECURRENCE_LABEL[r.recurrence]}</span>`;
+    const statusBadge = isOver
+      ? '<span class="badge badge-gray">已過期</span>'
+      : `<span class="badge badge-green">剩 ${diffStr}</span>`;
+    return `
+      <div class="bg-white rounded-xl border ${isOver?'border-red-100':'border-gray-200'} p-5 flex flex-col gap-3 fade-in">
+        <div class="flex items-start justify-between gap-2">
+          <p class="text-gray-800 font-medium text-sm leading-snug">${escHtml(r.text)}</p>
+          <button class="btn btn-danger text-xs py-1 px-2 shrink-0" onclick="confirmDeleteReminder('${r.id}','${escHtml(r.text)}')">🗑️</button>
+        </div>
+        <div class="text-xs text-gray-400">
+          📅 ${at.toLocaleString('zh-TW',{hour12:false})}
+        </div>
+        <div class="flex gap-2 flex-wrap">
+          ${recBadge}
+          ${statusBadge}
+        </div>
+        <div class="text-xs text-gray-300">ID: ${r.id}</div>
+      </div>`;
+  }).join('');
+}
+
+function formatTimeDiff(ms) {
+  if (ms < 0) return '已過期';
+  const s = Math.floor(ms/1000);
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s/60);
+  if (m < 60) return `${m} 分鐘`;
+  const h = Math.floor(m/60);
+  if (h < 24) return `${h} 小時`;
+  return `${Math.floor(h/24)} 天`;
+}
+
+function confirmDeleteReminder(id, text) {
+  document.getElementById('confirmMsg').textContent = `刪除提醒「${text}」？`;
+  document.getElementById('confirmOkBtn').onclick = async () => {
+    const res = await fetch(`/api/reminders/${id}`, { method: 'DELETE' });
+    document.getElementById('confirmModal').classList.add('hidden');
+    if (res.ok) { showToast('提醒已刪除'); loadReminders(); }
+    else showToast('刪除失敗', 'error');
+  };
+  document.getElementById('confirmModal').classList.remove('hidden');
+}
+
+// ─── Modal helpers ────────────────────────────────────────────────────────────
+function closeModal(e)   { if(e.target===e.currentTarget) document.getElementById('expenseModal').classList.add('hidden'); }
+function closeConfirm(e) { if(e.target===e.currentTarget) document.getElementById('confirmModal').classList.add('hidden'); }
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    document.getElementById('expenseModal').classList.add('hidden');
+    document.getElementById('confirmModal').classList.add('hidden');
+  }
+});
+
+function escHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+</script>
+</body>
+</html>

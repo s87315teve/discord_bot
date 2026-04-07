@@ -24,11 +24,23 @@ def ensure_table() -> None:
                 text VARCHAR(500) NOT NULL,
                 remind_at DATETIME NOT NULL,
                 recurrence ENUM('none', 'daily', 'weekly', 'monthly') DEFAULT 'none',
+                action_type VARCHAR(50) DEFAULT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 INDEX idx_user_id (user_id),
                 INDEX idx_remind_at (remind_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+        # 若資料表已存在但缺少 action_type 欄位，自動補上
+        cursor.execute("""
+            SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'reminders'
+              AND COLUMN_NAME = 'action_type'
+        """)
+        if cursor.fetchone()[0] == 0:
+            cursor.execute(
+                "ALTER TABLE reminders ADD COLUMN action_type VARCHAR(50) DEFAULT NULL"
+            )
     finally:
         cursor.close()
         conn.close()
@@ -41,15 +53,16 @@ def insert_reminder(
     text: str,
     remind_at: str,
     recurrence: str = "none",
+    action_type: str | None = None,
 ) -> None:
     """新增一筆提醒記錄"""
     conn = get_connection()
     cursor = conn.cursor()
     try:
         cursor.execute(
-            """INSERT INTO reminders (id, user_id, channel_id, text, remind_at, recurrence)
-               VALUES (%s, %s, %s, %s, %s, %s)""",
-            (reminder_id, user_id, channel_id, text, remind_at, recurrence),
+            """INSERT INTO reminders (id, user_id, channel_id, text, remind_at, recurrence, action_type)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            (reminder_id, user_id, channel_id, text, remind_at, recurrence, action_type),
         )
     finally:
         cursor.close()
@@ -62,7 +75,7 @@ def get_all_reminders() -> list[dict]:
     cursor = conn.cursor(dictionary=True)
     try:
         cursor.execute(
-            "SELECT id, user_id, channel_id, text, remind_at, recurrence, created_at "
+            "SELECT id, user_id, channel_id, text, remind_at, recurrence, action_type, created_at "
             "FROM reminders ORDER BY remind_at ASC"
         )
         rows = cursor.fetchall()

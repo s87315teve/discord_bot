@@ -254,7 +254,8 @@ class ExpenseService(BaseService):
         try:
             success = delete_expense(data["id"])
             if success:
-                return ServiceResult(reply=f"✅ 已刪除記帳記錄（#{data['id']}）。")
+                recent = self._query_recent(10)
+                return ServiceResult(reply=f"✅ 已刪除記帳記錄（#{data['id']}）。\n\n{recent.reply}")
             return ServiceResult(reply=f"❌ 找不到記錄 #{data['id']}，可能已被刪除。")
         except Exception as e:
             logger.error("刪除記錄失敗：%s", e)
@@ -267,7 +268,10 @@ class ExpenseService(BaseService):
                 changes_str = "、".join(
                     f"{k}→{v}" for k, v in data["changes"].items()
                 )
-                return ServiceResult(reply=f"✅ 已更新記帳記錄（#{data['id']}）：{changes_str}")
+                recent = self._query_recent(10)
+                return ServiceResult(
+                    reply=f"✅ 已更新記帳記錄（#{data['id']}）：{changes_str}\n\n{recent.reply}"
+                )
             return ServiceResult(reply=f"❌ 找不到記錄 #{data['id']}，可能已被刪除。")
         except Exception as e:
             logger.error("更新記錄失敗：%s", e)
@@ -359,6 +363,77 @@ class ExpenseService(BaseService):
             )
 
         return ServiceResult(reply="\n".join(lines))
+
+    # ── Reminder Action Handlers ──────────────────────────────────────────
+
+    def get_reminder_actions(self) -> list[tuple[str, object, str]]:
+        """
+        回傳此 service 提供的 reminder action 清單，供 ActionRegistry 登錄。
+        格式：[(action_type, async_handler, llm_description), ...]
+        """
+        return [
+            (
+                "expense_yesterday",
+                self._action_expense_yesterday,
+                "自動顯示昨天的所有支出記錄與總額",
+            ),
+            (
+                "expense_today",
+                self._action_expense_today,
+                "自動顯示今天截至目前的支出記錄與總額",
+            ),
+            (
+                "expense_monthly",
+                self._action_expense_monthly,
+                "自動顯示本月的支出統計（依類別分組）",
+            ),
+        ]
+
+    async def _action_expense_yesterday(self, user_id: int, context: dict | None = None) -> str:
+        from datetime import date, timedelta
+        yesterday = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+        expenses = get_expenses_by_date(yesterday)
+        if not expenses:
+            return f"昨天（{yesterday}）沒有任何支出記錄。"
+        total = sum(e["amount"] for e in expenses)
+        lines = [f"昨天（{yesterday}）共花費 **${total:,.0f}**：", ""]
+        for e in expenses:
+            note_str = f" — {e['note']}" if e.get("note") else ""
+            lines.append(f"• {e['category']}　**${e['amount']:,.0f}**{note_str}")
+        return "\n".join(lines)
+
+    async def _action_expense_today(self, user_id: int, context: dict | None = None) -> str:
+        from datetime import date
+        today = date.today().strftime("%Y-%m-%d")
+        expenses = get_expenses_by_date(today)
+        if not expenses:
+            return f"今天（{today}）還沒有任何支出記錄。"
+        total = sum(e["amount"] for e in expenses)
+        lines = [f"今天（{today}）共花費 **${total:,.0f}**：", ""]
+        for e in expenses:
+            note_str = f" — {e['note']}" if e.get("note") else ""
+            lines.append(f"• {e['category']}　**${e['amount']:,.0f}**{note_str}")
+        return "\n".join(lines)
+
+    async def _action_expense_monthly(self, user_id: int, context: dict | None = None) -> str:
+        import re
+        from datetime import date
+        year_month = date.today().strftime("%Y-%m")
+
+        # 嘗試從 context 的 text 欄位解析特定年月（例："2026-03 月份帳本報告"）
+        if context and context.get("text"):
+            m = re.search(r"(\d{4})-(\d{2})", context["text"])
+            if m:
+                year_month = m.group(0)
+
+        summary = get_monthly_summary(year_month)
+        if not summary["categories"]:
+            return f"**{year_month}** 還沒有任何支出記錄。"
+        total = summary["total"]
+        lines = [f"**{year_month} 月份支出**，共 **${total:,.0f}**：", ""]
+        for cat in summary["categories"]:
+            lines.append(f"• {cat['name']}：**${cat['total']:,.0f}**（{cat['count']} 筆）")
+        return "\n".join(lines)
 
     # ── LLM 解析（含 retry）──────────────────────────────────────────────
 

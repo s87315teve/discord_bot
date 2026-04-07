@@ -19,11 +19,14 @@ from config import (
 from core.router import ServiceRouter
 from core.conversation import ConversationManager
 from core.reminder_manager import ReminderManager
+from core.action_registry import ActionRegistry
 from services.llm_service import LLMService
 from services.expense_service import ExpenseService
 from services.reminder_service import ReminderService
+from services.todo_service import TodoService
 from services.chat_service import ChatService
 import db.reminder_db as reminder_db
+import db.todo_db as todo_db
 
 # ── Logging 設定 ──────────────────────────────
 _MAX_LEN = 1900  # Discord 訊息上限 2000，保留一些緩衝
@@ -68,9 +71,22 @@ def setup_services() -> None:
     """初始化並註冊所有服務。要加新功能就在這裡 register。"""
     llm = LLMService()
 
+    # 建立各 service 實例
+    expense_svc = ExpenseService(llm)
+    todo_svc = TodoService(llm)
+
+    # 建立 ActionRegistry，讓各 service 自行登錄 reminder action
+    action_registry = ActionRegistry()
+    for svc in [expense_svc, todo_svc]:
+        action_registry.register_from_service(svc)
+
+    # 將 registry 注入 ReminderManager（觸發提醒時使用）
+    reminder_manager.set_action_registry(action_registry)
+
     router.set_llm(llm)
-    router.register(ExpenseService(llm))
-    router.register(ReminderService(llm, reminder_manager))
+    router.register(expense_svc)
+    router.register(ReminderService(llm, reminder_manager, action_registry))
+    router.register(todo_svc)
     router.register(ChatService(llm), default=True)
 
 
@@ -100,6 +116,30 @@ async def slash_remind(interaction: discord.Interaction, text: str):
     await interaction.response.defer()
     context = {"channel_id": interaction.channel_id or 0}
     result = await router.route(interaction.user.id, text, context=context)
+    if result.pending:
+        conversations.set_pending(
+            interaction.user.id,
+            result.pending["service"],
+            result.pending["data"],
+        )
+    chunks = _split_message(result.reply)
+    await interaction.followup.send(chunks[0])
+    for chunk in chunks[1:]:
+        await interaction.followup.send(chunk)
+
+
+@tree.command(name="todo", description="待辦事項 - 新增、查詢、修改、完成或刪除待辦")
+@app_commands.describe(text="用自然語言描述，例：新增待辦：買牛奶 / 查看待辦清單 / 把第一個標記完成")
+async def slash_todo(interaction: discord.Interaction, text: str):
+    await interaction.response.defer()
+    context = {"channel_id": interaction.channel_id or 0}
+    result = await router.route(interaction.user.id, text, context=context)
+    if result.pending:
+        conversations.set_pending(
+            interaction.user.id,
+            result.pending["service"],
+            result.pending["data"],
+        )
     chunks = _split_message(result.reply)
     await interaction.followup.send(chunks[0])
     for chunk in chunks[1:]:
@@ -137,6 +177,13 @@ async def on_ready() -> None:
         logger.info("✅ reminder 資料表確認完成")
     except Exception as e:
         logger.error("❌ reminder 資料表初始化失敗：%s", e)
+
+    # 確保 todo 資料表存在
+    try:
+        todo_db.ensure_table()
+        logger.info("✅ todo 資料表確認完成")
+    except Exception as e:
+        logger.error("❌ todo 資料表初始化失敗：%s", e)
 
     # 注入 Discord client 到 ReminderManager
     reminder_manager.set_discord_client(client)

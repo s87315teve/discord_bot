@@ -49,11 +49,15 @@ class ReminderManager:
         # reminder_id -> asyncio.Task
         self._tasks: dict[str, asyncio.Task] = {}
         self._discord_client = None
+        self._action_registry = None
 
-    # ── Discord client 注入（on_ready 後設定）─────────────────────────────
+    # ── 注入（on_ready / setup_services 後設定）──────────────────────────
 
     def set_discord_client(self, client) -> None:
         self._discord_client = client
+
+    def set_action_registry(self, registry) -> None:
+        self._action_registry = registry
 
     # ── CRUD ─────────────────────────────────────────────────────────────
 
@@ -64,6 +68,7 @@ class ReminderManager:
         text: str,
         remind_at: datetime,
         recurrence: str = "none",
+        action_type: str | None = None,
     ) -> str:
         """新增一個提醒，回傳 reminder_id。"""
         reminder_id = str(uuid.uuid4())[:8]
@@ -75,10 +80,11 @@ class ReminderManager:
             "text": text,
             "remind_at": remind_at_str,
             "recurrence": recurrence,
+            "action_type": action_type,
             "created_at": datetime.now().isoformat(),
         }
         reminder_db.insert_reminder(
-            reminder_id, user_id, channel_id, text, remind_at_str, recurrence
+            reminder_id, user_id, channel_id, text, remind_at_str, recurrence, action_type
         )
         return reminder_id
 
@@ -172,7 +178,10 @@ class ReminderManager:
                 return
 
         if self._discord_client:
-            await self._send_reminder_message(reminder)
+            try:
+                await self._send_reminder_message(reminder)
+            except Exception as e:
+                logger.error("發送提醒 %s 時發生錯誤：%s", reminder.get("id"), e)
 
         reminder_id = reminder["id"]
         recurrence = reminder.get("recurrence", "none")
@@ -195,27 +204,54 @@ class ReminderManager:
 
     async def _send_reminder_message(self, reminder: dict) -> None:
         """嘗試在原頻道發送，失敗則改 DM。"""
-        text = reminder["text"]
         user_id = reminder["user_id"]
         channel_id = reminder["channel_id"]
+        action_type = reminder.get("action_type")
 
-        recurrence = reminder.get("recurrence", "none")
-        recur_label = _RECURRENCE_LABELS.get(recurrence, "")
-        recur_suffix = f"　🔁 {recur_label}" if recur_label else ""
+        if action_type:
+            channel_msg = await self._build_action_message(
+                user_id, action_type, reminder["text"], reminder, mention=True
+            )
+            dm_msg = await self._build_action_message(
+                user_id, action_type, reminder["text"], reminder, mention=False
+            )
+        else:
+            text = reminder["text"]
+            recurrence = reminder.get("recurrence", "none")
+            recur_label = _RECURRENCE_LABELS.get(recurrence, "")
+            recur_suffix = f"　🔁 {recur_label}" if recur_label else ""
+            channel_msg = f"⏰ <@{user_id}> 提醒：**{text}**{recur_suffix}"
+            dm_msg = f"⏰ 提醒：**{text}**{recur_suffix}"
 
         channel = self._discord_client.get_channel(channel_id)
         if channel:
             try:
-                await channel.send(f"⏰ <@{user_id}> 提醒：**{text}**{recur_suffix}")
+                await channel.send(channel_msg)
                 return
             except Exception as e:
                 logger.warning("原頻道發送失敗（%s），改 DM：%s", channel_id, e)
 
         try:
             user = await self._discord_client.fetch_user(user_id)
-            await user.send(f"⏰ 提醒：**{text}**{recur_suffix}")
+            await user.send(dm_msg)
         except Exception as e:
             logger.error("DM 用戶 %s 失敗：%s", user_id, e)
+
+    async def _build_action_message(
+        self, user_id: int, action_type: str, text: str, reminder: dict, mention: bool = True
+    ) -> str:
+        """透過 ActionRegistry 動態產生智慧匯報訊息。"""
+        header = f"⏰ <@{user_id}> **{text}**" if mention else f"⏰ **{text}**"
+
+        if self._action_registry:
+            context = {"text": reminder.get("text", ""), "reminder": reminder}
+            body = await self._action_registry.execute(action_type, user_id, context)
+            if body is not None:
+                return f"{header}\n{body}"
+
+        # action_type 未登錄或 registry 未設定，退回純文字
+        logger.warning("未登錄的 action_type：%s", action_type)
+        return header
 
     # ── 重啟後通知過期提醒 ────────────────────────────────────────────────
 
